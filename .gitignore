@@ -1,0 +1,19 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+.env.*
+.index/
+outputs/*
+!outputs/.gitkeep
+
+# Confidential client material — never publish. Contains company financials,
+# cap table, board decks, and single files >100MB (GitHub rejects those).
+# The expected folder layout is documented in README.md.
+data_source/
+
+# OS / editor noise
+.DS_Store
+
+# Harness / local session state
+.claude/

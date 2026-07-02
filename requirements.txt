@@ -1,0 +1,24 @@
+# Core agent / LLM
+anthropic>=0.40.0
+pydantic>=2.7
+
+# Document ingestion
+pypdf>=4.2
+python-pptx>=0.6.23
+python-docx>=1.1
+openpyxl>=3.1
+
+# Retrieval (vector backend; framework auto-falls-back to a built-in
+# BM25 keyword index in src/ingestion/vector_store.py if this isn't installed)
+chromadb>=0.5.0
+
+# Numeric formula evaluation for FinancialModelEngine's balance-sheet audit.
+# Without this, the audit falls back to a structural check only (formulas
+# present, not recomputed) — see model_builder.py::run_balance_audit.
+formulas>=1.2.7
+
+# CLI / utilities
+python-dotenv>=1.0
+
+# Local web UI (run with `streamlit run app.py`)
+streamlit>=1.38
