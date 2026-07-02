@@ -17,3 +17,7 @@ data_source/
 
 # Harness / local session state
 .claude/
+
+# Eval reports contain corpus-derived numbers/snippets — keep local.
+evals/reports/
+evals/_artifacts/
