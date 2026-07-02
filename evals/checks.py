@@ -31,8 +31,10 @@ MISSING = "DATA MISSING"
 # A "significant" number: has a financial marker ($ ₹ % suffix) OR a decimal
 # point OR >=4 digits. Bare 1-3 digit integers (bullet counts, "4 pillars") are
 # skipped as noise. Years and large counts are kept — they're real claims.
+# The magnitude suffix must be adjacent to the number and NOT followed by another
+# letter — otherwise "2026 briefing" is mis-read as the number "2026 b".
 _TOKEN_RE = re.compile(
-    r"[\$₹]?\s?\d[\d,]*(?:\.\d+)?\s?(?:%|bps|x|K|MM|M|Bn|B|Cr|crore|million|billion|trillion)?\+?",
+    r"[\$₹]?\s?\d[\d,]*(?:\.\d+)?(?:%|bps|x|K|MM|M|Bn|B|Cr|crore|million|billion|trillion)?(?![A-Za-z])\+?",
     re.IGNORECASE,
 )
 _SUFFIX_RE = re.compile(r"(%|bps|x|k|mm|m|bn|b|cr|crore|million|billion|trillion)\+?$", re.IGNORECASE)
@@ -70,8 +72,69 @@ def normalize_corpus(corpus_text: str) -> str:
     return corpus_text.lower().replace(",", "").replace(" ", "")
 
 
-def fabrication_scan(artifact_text: str, normalized_corpus: str) -> dict:
-    """Return {n_numbers, n_flags, flags:[{value, context}]}."""
+# --- rounding-aware grounding ------------------------------------------------
+# A rendered number is grounded if the corpus holds a value that ROUNDS or
+# TRUNCATES to it within 6 significant figures. A rounded display of a cited
+# figure (e.g. deck shows 34647.1 for the MIS cell 34647.09855034315) is a
+# DERIVATION of a cited fact, not a fabrication — this implements the "derivable
+# from cited facts" rule at Phase-1 precision tolerance. Only a number that is
+# neither verbatim nor a 6-sig round/truncate of any corpus value is a flag.
+
+_CORPUS_NUM_RE = re.compile(r"-?\d[\d,]*\.?\d*")
+
+
+def _sig_round(x: float, n: int = 6) -> str:
+    if x == 0:
+        return "0"
+    return repr(float(f"{x:.{n}g}"))
+
+
+def _sig_trunc(x: float, n: int = 6) -> str:
+    if x == 0:
+        return "0"
+    import math
+
+    exp = math.floor(math.log10(abs(x)))
+    factor = 10 ** (n - 1 - exp)
+    t = math.trunc(x * factor) / factor
+    return repr(float(f"{t:.{n}g}"))
+
+
+def build_corpus_number_index(corpus_text: str) -> set:
+    """Set of canonical 6-sig-fig keys (both round and truncate forms) for every
+    number in the corpus. A token is grounded-by-derivation iff its own 6-sig
+    round key is in this set."""
+    keys: set = set()
+    for m in _CORPUS_NUM_RE.finditer(corpus_text):
+        raw = m.group().replace(",", "")
+        if raw in ("", "-", "."):
+            continue
+        try:
+            v = abs(float(raw))  # magnitude grounding; the number token regex drops signs
+        except ValueError:
+            continue
+        keys.add(_sig_round(v))
+        keys.add(_sig_trunc(v))
+    return keys
+
+
+def _token_float(tok: str):
+    """Numeric value of a plain token, or None for tokens carrying a %/currency-
+    magnitude suffix (those aren't float-precision rounded, so they're held to
+    the strict verbatim check)."""
+    t = tok.strip().lower().replace(",", "").replace(" ", "").lstrip("$₹").rstrip("+")
+    if _SUFFIX_RE.search(t):
+        return None
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def fabrication_scan(artifact_text: str, normalized_corpus: str, corpus_sig_keys: set | None = None) -> dict:
+    """Return {n_numbers, n_flags, flags:[{value, context}]}. A number flags only
+    if it is neither verbatim in the corpus NOR a 6-sig round/truncate of a
+    corpus value (see build_corpus_number_index)."""
     numbers = extract_numbers(artifact_text)
     flags = []
     for tok in numbers:
@@ -79,9 +142,13 @@ def fabrication_scan(artifact_text: str, normalized_corpus: str) -> dict:
         # Require a couple of digits to be worth checking (avoid matching "%").
         if len(re.sub(r"[^\d]", "", norm)) < 2:
             continue
-        if norm and norm not in normalized_corpus:
-            ctx = _context_of(artifact_text, tok)
-            flags.append({"value": tok, "context": ctx})
+        if norm and norm in normalized_corpus:
+            continue  # verbatim grounded
+        if corpus_sig_keys is not None:
+            tv = _token_float(tok)
+            if tv is not None and _sig_round(abs(tv)) in corpus_sig_keys:
+                continue  # grounded by rounding/truncation of a cited full-precision value
+        flags.append({"value": tok, "context": _context_of(artifact_text, tok)})
     return {"n_numbers": len(numbers), "n_flags": len(flags), "flags": flags}
 
 

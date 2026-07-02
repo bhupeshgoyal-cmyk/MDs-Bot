@@ -85,17 +85,18 @@ def _corpus_view(orch: Orchestrator) -> dict:
             excluded_no_text.append(name)
         elif chars < 1000:
             near_empty.append({"file": name, "chars": chars})
-    normalized = checks.normalize_corpus("\n".join(text_parts))
+    joined = "\n".join(text_parts)
     return {
         "n_docs": len(docs),
         "n_chunks": len(orch.store._chunks),
         "excluded_no_text": excluded_no_text,
         "near_empty": near_empty,
-        "_normalized": normalized,
+        "_normalized": checks.normalize_corpus(joined),
+        "_sig_keys": checks.build_corpus_number_index(joined),
     }
 
 
-def _run_one(orch, llm, inst, golden: GoldenRequest, normalized_corpus: str, idx: int) -> dict:
+def _run_one(orch, llm, inst, golden: GoldenRequest, normalized_corpus: str, sig_keys: set, idx: int) -> dict:
     label = f"{golden.id}#{idx}"
     known = dict(golden.known_fields)
     rec: dict = {"gate_ready": None, "n_clarifying": 0, "gate_bypassed": False, "generated": False}
@@ -130,7 +131,7 @@ def _run_one(orch, llm, inst, golden: GoldenRequest, normalized_corpus: str, idx
             rec["generated"] = True
             rec["artifact"] = path.name
             fill = checks.fill_for(golden.workstream, path)
-            fab = checks.fabrication_scan(checks.artifact_text(path), normalized_corpus)
+            fab = checks.fabrication_scan(checks.artifact_text(path), normalized_corpus, sig_keys)
             rec["fill_rate"] = fill.get("fill_rate")
             rec["fill_detail"] = {k: v for k, v in fill.items() if k != "per_slide"}
             rec["citation_coverage"] = fill.get("citation_coverage")
@@ -197,6 +198,7 @@ def main() -> int:
     orch.load_corpus()
     corpus = _corpus_view(orch)
     normalized_corpus = corpus.pop("_normalized")
+    sig_keys = corpus.pop("_sig_keys")
     print(f"[eval] corpus: {corpus['n_docs']} docs, {corpus['n_chunks']} chunks; "
           f"{len(corpus['excluded_no_text'])} empty docs", flush=True)
 
@@ -214,7 +216,7 @@ def main() -> int:
             runs = []
             for i in range(args.runs):
                 print(f"[eval] {g.id} run {i + 1}/{args.runs}...", flush=True)
-                runs.append(_run_one(orch, llm, inst, g, normalized_corpus, i))
+                runs.append(_run_one(orch, llm, inst, g, normalized_corpus, sig_keys, i))
             agg = _aggregate(g, runs)
             per_golden.append(agg)
             print(f"       -> fill={agg['median_fill_rate']} "

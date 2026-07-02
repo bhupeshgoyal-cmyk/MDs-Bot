@@ -18,6 +18,8 @@ otherwise.
 
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -76,6 +78,52 @@ def _format_known(known_fields: dict[str, str], relevant: tuple[str, ...]) -> st
 # MISBuilder.CORE_KPI_QUERIES are "nice to have" — a real MIS pack doesn't
 # always carry every KPI, so failure to extract those just omits them.
 _REQUIRED_MIS_KPIS = ("revenue", "ebitda", "cash_balance")
+
+# --- KPI grounding guard ----------------------------------------------------
+# Enforces the null-if-absent rule on the KPI extraction path: a value is only
+# accepted if it is actually present in a retrieved chunk (verbatim, or a 6-sig
+# round/truncate of a fuller figure). Some CORE_KPI_QUERIES are *derived*
+# metrics (net cash burn, gross margin) with no literal source cell — the model
+# would compute them and attribute the result to a citation it cannot support.
+# The guard drops those to None so the slide shows DATA MISSING rather than an
+# ungrounded number, and re-cites accepted values to the chunk that actually
+# contains them.
+_NUM_RE = re.compile(r"-?\d[\d,]*\.?\d*")
+
+
+def _sig6(x: float) -> str:
+    if x == 0:
+        return "0"
+    return repr(float(f"{x:.6g}"))
+
+
+def _sig6_trunc(x: float) -> str:
+    if x == 0:
+        return "0"
+    exp = math.floor(math.log10(abs(x)))
+    factor = 10 ** (5 - exp)
+    t = math.trunc(x * factor) / factor
+    return repr(float(f"{t:.6g}"))
+
+
+def _value_grounded_in(value: float, chunk_text: str) -> bool:
+    """True if `value` appears in `chunk_text` verbatim or as a 6-sig
+    round/truncate of a number present there (magnitude only)."""
+    try:
+        target = _sig6(abs(float(value)))
+    except (TypeError, ValueError):
+        return False
+    for m in _NUM_RE.finditer(chunk_text):
+        raw = m.group().replace(",", "")
+        if raw in ("", "-", "."):
+            continue
+        try:
+            cv = abs(float(raw))
+        except ValueError:
+            continue
+        if _sig6(cv) == target or _sig6_trunc(cv) == target:
+            return True
+    return False
 
 
 def extract_text_field(store: VectorStore, llm: LLMClient, field_name: str, query_text: str) -> Optional[str]:
@@ -158,19 +206,26 @@ def extract_kpis(
         except (LLMError, LLMMalformedOutputError):
             value = None
 
-        if value is None:
+        # Grounding guard: accept the value only if it is actually present in a
+        # retrieved chunk, and cite THAT chunk. A value the model derived rather
+        # than retrieved (e.g. a computed net burn) grounds in no chunk -> treat
+        # as absent (null-if-absent), never show an ungrounded number.
+        grounding_hit = None
+        if value is not None:
+            grounding_hit = next((h for h in hits if _value_grounded_in(value, h.chunk.text)), None)
+
+        if grounding_hit is None:
             if kpi_name in _REQUIRED_MIS_KPIS:
                 missing.append(kpi_name)
             continue
 
-        best_hit = hits[0] if hits else None
         kpis.append(
             KPIValue(
                 name=kpi_name,
                 period=period,
                 value=float(value),
-                source_document=best_hit.chunk.source_path.name if best_hit else "",
-                source_location=best_hit.chunk.location if best_hit else "",
+                source_document=grounding_hit.chunk.source_path.name,
+                source_location=grounding_hit.chunk.location,
             )
         )
 
