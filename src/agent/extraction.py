@@ -77,7 +77,34 @@ def _format_known(known_fields: dict[str, str], relevant: tuple[str, ...]) -> st
 # These three are gated by GUARDRAILS.required_fields_mis; the rest of
 # MISBuilder.CORE_KPI_QUERIES are "nice to have" — a real MIS pack doesn't
 # always carry every KPI, so failure to extract those just omits them.
-_REQUIRED_MIS_KPIS = ("revenue", "ebitda", "cash_balance")
+#
+# PR 1b-extract: EBITDA is replaced with pre_tax_profit. The client's MIS is a
+# lending book that reports Net Revenue and Pre-tax Profit / ROA — there is NO
+# EBITDA line. We map the EBITDA requirement to its nearest grounded equivalent
+# (Pre-tax Profit) rather than invent an EBITDA figure. The substitution is
+# surfaced in the eval report via MIS_KPI_SUBSTITUTIONS.
+_REQUIRED_MIS_KPIS = ("revenue", "pre_tax_profit", "cash_balance")
+
+# The MIS workstream scopes KPI retrieval to the MIS file itself (by source_file
+# substring) so "total revenue" resolves to the MIS Net Revenue row rather than
+# a revenue-ish table in some other document.
+MIS_SOURCE_HINT = "Stashfin MIS"
+# Overrides/additions applied ONLY to the MIS extraction (merged over
+# CORE_KPI_QUERIES), aligning query wording to this MIS's own taxonomy: the
+# revenue line is labelled "Net Revenue", so the generic "total revenue" query
+# is restated to match. The deck KPI path keeps CORE_KPI_QUERIES unchanged.
+MIS_EXTRA_KPI_QUERIES = {
+    "revenue": "net revenue (total revenue) for the period",
+    "pre_tax_profit": "pre-tax profit / profit before tax for the period",
+}
+MIS_KPI_SUBSTITUTIONS = [
+    {
+        "requested": "ebitda",
+        "used": "pre_tax_profit",
+        "reason": "The MIS reports Net Revenue and Pre-tax Profit/ROA; it has no EBITDA line. "
+        "Nearest grounded equivalent used — EBITDA is not invented.",
+    }
+]
 
 # --- KPI grounding guard ----------------------------------------------------
 # Enforces the null-if-absent rule on the KPI extraction path: a value is only
@@ -183,7 +210,13 @@ def extract_kpis(
     llm: LLMClient,
     period: str,
     extra_kpi_queries: Optional[dict[str, str]] = None,
+    source_filter: Optional[str] = None,
 ) -> ExtractionOutcome:
+    """`source_filter`: when set (e.g. "Stashfin MIS"), KPI retrieval is scoped
+    to chunks whose source file name contains that substring, so an MIS pack's
+    revenue resolves to the MIS Net Revenue row rather than a revenue-ish table
+    in another document. Deck KPI extraction leaves this None (retrieves across
+    the whole corpus, unchanged)."""
     queries = {**MISBuilder.CORE_KPI_QUERIES, **(extra_kpi_queries or {})}
     kpis: list[KPIValue] = []
     missing: list[str] = []
@@ -195,7 +228,14 @@ def extract_kpis(
     }
 
     for kpi_name, query_text in queries.items():
-        hits = store.query(f"{query_text} {period}", top_k=5)
+        if source_filter:
+            # Rank WITHIN the scoped source, not a post-filter of a global top-k:
+            # the MIS Net Revenue row can sit far down the global ranking (a
+            # number-heavy chunk) yet be the top revenue row among MIS chunks.
+            ranked = store.query(f"{query_text} {period}", top_k=len(store._chunks))
+            hits = [h for h in ranked if source_filter.lower() in h.chunk.source_path.name.lower()][:5]
+        else:
+            hits = store.query(f"{query_text} {period}", top_k=5)
         payload = (
             f"{_EXTRACTION_INSTRUCTION}\n\nTarget field: {kpi_name} ({query_text}) for period {period}.\n\n"
             f"Retrieved context:\n{_format_hits(hits)}"

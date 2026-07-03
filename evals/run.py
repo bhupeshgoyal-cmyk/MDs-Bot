@@ -22,12 +22,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config.settings import MODEL_CONFIG
-from src.agent import generation_pipeline
+from src.agent import extraction, generation_pipeline
 from src.agent.llm_client import LLMClient, LLMConfigError
 from src.agent.orchestrator import Orchestrator, Workstream
 
 from evals import checks
-from evals.gate import evaluate_gate
+from evals.gate import DECK_FILL_FLOORS, evaluate_gate
 from evals.golden import GOLDENS, GoldenRequest
 from evals.instrument import Instrumentation
 
@@ -52,6 +52,7 @@ def sanitized_metrics(report: dict) -> dict:
             "near_empty_count": len(report["corpus"]["near_empty"]),
         },
         "totals": report["totals"],
+        "deck_fill_floors": DECK_FILL_FLOORS,
         "goldens": [
             {
                 k: g[k]
@@ -236,6 +237,7 @@ def main() -> int:
         "model": args.model,
         "runs_per_golden": args.runs,
         "corpus": corpus,
+        "kpi_substitutions": extraction.MIS_KPI_SUBSTITUTIONS,
         "model_quirks": inst.quirks,
         "totals": {
             "overall_median_fill_rate": _median(fill_rates),
@@ -296,6 +298,8 @@ def _print_summary(report: dict, prev: dict | None) -> None:
               + "; ".join(f"{q['type']}[{q['model']}]@{q['request']}" for q in report["model_quirks"][:6]))
     else:
         print("MODEL QUIRKS: none")
+    for s in report.get("kpi_substitutions", []):
+        print(f"KPI SUBSTITUTION: {s['requested']} -> {s['used']} ({s['reason']})")
 
     if prev:
         pt = prev["totals"]
