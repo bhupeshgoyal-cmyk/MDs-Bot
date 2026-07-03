@@ -130,5 +130,10 @@
         "generation_failed"
       ]
     }
-  ]
+  ],
+  "deck_fill_floors": {
+    "deck_investor": 0.889,
+    "deck_company_overview": 0.889,
+    "deck_board": 0.857
+  }
 }

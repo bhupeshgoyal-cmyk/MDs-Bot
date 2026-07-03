@@ -90,7 +90,11 @@ def run_mis_pipeline(orch: Orchestrator, llm: LLMClient, known_fields: dict[str,
             missing_field_names=["period"],
         )
 
-    outcome = extraction.extract_kpis(orch.store, llm, period)
+    outcome = extraction.extract_kpis(
+        orch.store, llm, period,
+        extra_kpi_queries=extraction.MIS_EXTRA_KPI_QUERIES,
+        source_filter=extraction.MIS_SOURCE_HINT,
+    )
     if not outcome.is_complete:
         return GenerationResult(
             success=False,
@@ -108,7 +112,11 @@ def run_mis_pipeline(orch: Orchestrator, llm: LLMClient, known_fields: dict[str,
     )
     prior_kpis = None
     if prior_period:
-        prior_outcome = extraction.extract_kpis(orch.store, llm, prior_period)
+        prior_outcome = extraction.extract_kpis(
+            orch.store, llm, prior_period,
+            extra_kpi_queries=extraction.MIS_EXTRA_KPI_QUERIES,
+            source_filter=extraction.MIS_SOURCE_HINT,
+        )
         prior_kpis = prior_outcome.value or None
 
     report = builder.build_report(period=period, kpis=outcome.value, prior_kpis=prior_kpis, llm=llm)
